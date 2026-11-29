@@ -2,6 +2,8 @@
 
 A browser-based black-and-white portrait renderer that isolates the face, removes the background, and animates a top-down pixel/ASCII reveal with interactive cursor physics.
 
+**Live Demo:** https://2dtalegamine.netlify.app/
+
 ## Project Files
 
 - `index.html` — Page structure, control panel, and CDN scripts (TensorFlow.js, BlazeFace, MediaPipe Selfie Segmentation)
