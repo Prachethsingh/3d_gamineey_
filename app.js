@@ -19,6 +19,7 @@ const S = {
   mode: 'box',      // 'box' | 'ascii' | 'dot'
   faceOnly: true,
   autoZoom: true,
+  color: false,
   rawPhoto: null,   // original uploaded HTMLImageElement or canvas
   photo: null,      // active (face-cropped or full) image/canvas
   built: false,
@@ -29,7 +30,7 @@ let gw = 0, gh = 0;             // grid dimensions
 let n = 0;
 
 /* Per-cell material & 2D coordinates. Built once per rebuild, read every frame. */
-let lumArr, colStr, alphaBase, phase, revealAt, shade;
+let lumArr, colStr, colColorStr, alphaBase, phase, revealAt, shade;
 let px, py;
 /* Per-cell spring offsets for the mouse. */
 let offX, offY;
@@ -182,6 +183,7 @@ function build() {
 
   lumArr = new Float32Array(n);
   colStr = new Array(n);
+  colColorStr = new Array(n);
   alphaBase = new Float32Array(n);
   phase = new Float32Array(n);
   revealAt = new Float32Array(n);
@@ -227,10 +229,16 @@ function build() {
       }
 
       const nx = x / Math.max(1, gw - 1) - 0.5;
+      const sh = 0.88 + 0.18 * shade[i];
       const v = clamp(210 + lum * 45 * shade[i], 200, 255) | 0;
+      const gain = (lum / Math.max(0.08, rawLums[i])) * sh;
+      const cr = clamp(rgb[i * 3] * gain, 0, 255) | 0;
+      const cg = clamp(rgb[i * 3 + 1] * gain, 0, 255) | 0;
+      const cb = clamp(rgb[i * 3 + 2] * gain, 0, 255) | 0;
 
       lumArr[i] = lum;
       colStr[i] = `rgb(${v},${v},${v})`;
+      colColorStr[i] = `rgb(${cr},${cg},${cb})`;
       alphaBase[i] = clamp(0.18 + lum * 0.82, 0, 1) * maskA;
       phase[i] = ((x * 12.9898 + y * 78.233) % 6.28318);
       /* Top-down contour-first tracing reveal (~3s) across the full photo */
@@ -336,7 +344,7 @@ function render(now) {
     const a = alphaBase[i] * rev * (1 - pulse * 0.35);
 
     ctx.globalAlpha = a;
-    ctx.fillStyle = colStr[i];
+    ctx.fillStyle = S.color ? colColorStr[i] : colStr[i];
     if (isAscii) {
       const ci = clamp(Math.floor(lumArr[i] * RAMP.length), 1, RAMP.length - 1);
       ctx.fillText(RAMP[ci], ax, ay);
@@ -922,6 +930,10 @@ el('autoZoom').addEventListener('change', (e) => {
   S.autoZoom = e.target.checked;
 });
 
+el('color').addEventListener('change', (e) => {
+  S.color = e.target.checked;
+});
+
 document.querySelectorAll('.seg__btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     S.mode = btn.dataset.mode;
@@ -942,10 +954,11 @@ el('photoInput').addEventListener('change', async (e) => {
 });
 
 el('reset').addEventListener('click', () => {
-  S.cols = 140; S.smooth = 2; S.faceOnly = true; S.autoZoom = true;
+  S.cols = 140; S.smooth = 2; S.faceOnly = true; S.autoZoom = true; S.color = false;
   userZoom = 1; targetUserZoom = 1;
   el('faceOnly').checked = true;
   el('autoZoom').checked = true;
+  el('color').checked = false;
   syncLabels();
   if (S.rawPhoto) applyPhoto(S.rawPhoto);
 });
