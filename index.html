@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Living Portrait — 2D pixel field</title>
-<link rel="stylesheet" href="styles.css?v=30">
+<link rel="stylesheet" href="styles.css?v=31">
 </head>
 <body>
 
@@ -13,7 +13,7 @@
 <div id="empty" class="empty">
   <div class="empty__card">
     <label class="empty__box" for="photoInput">
-      <span class="empty__title">upload a photo</span>
+      <span class="empty__title">upload photo or video</span>
       <span class="empty__sub">click to browse or drag &amp; drop anywhere</span>
     </label>
     <button id="sample" class="btn btn--ghost empty__sample" type="button">or try sample portrait</button>
@@ -33,8 +33,8 @@
   <div class="panel__body">
     <div class="row">
       <label class="filebtn">
-        <input type="file" id="photoInput" accept="image/*" hidden>
-        load photo
+        <input type="file" id="photoInput" accept="image/*,video/*" hidden>
+        load photo / video
       </label>
     </div>
 
@@ -92,6 +92,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/blazeface@0.1.0/dist/blazeface.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation@0.1/selfie_segmentation.js" crossorigin="anonymous"></script>
-<script src="app.js?v=30"></script>
+<script src="app.js?v=31"></script>
 </body>
 </html>

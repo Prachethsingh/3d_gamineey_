@@ -22,6 +22,8 @@ const S = {
   color: false,
   rawPhoto: null,   // original uploaded HTMLImageElement or canvas
   photo: null,      // active (face-cropped or full) image/canvas
+  video: null,      // active HTMLVideoElement when playing a video
+  videoUrl: null,
   built: false,
 };
 
@@ -141,34 +143,15 @@ function shadeFromDepth(depth) {
 
 /* --------------------------------------------------------------- building */
 
-function build() {
-  if (!S.photo) {
-    clearStage();
-    return;
-  }
-  setSize();
-
-  const iw = S.photo.naturalWidth || S.photo.width || 1;
-  const ih = S.photo.naturalHeight || S.photo.height || 1;
-  const scale = Math.min(W / iw, H / ih) * 0.82;
-  fitW = iw * scale;
-  fitH = ih * scale;
-
-  /* Use full S.cols across the subject (140 cols default) for crisp facial detail */
-  gw = Math.max(60, S.cols);
-  gh = Math.max(60, Math.round(gw * (ih / iw)));
-  n = gw * gh;
-
-  /* Exact 1:1 square pixel cell size fitted within fitW × fitH */
-  cellPx = Math.min(fitW / gw, fitH / gh);
-
-  const { rgb, alpha } = sampleRGB(S.photo);
+function updateFrameData(src, isVideo) {
+  const { rgb, alpha } = sampleRGB(src);
   const rawLums = luminance(rgb);
   const normals = shadeFromDepth(rawLums);
 
-  /* Auto-exposure over foreground pixels only (ignore masked-out background) */
+  /* Auto-exposure over foreground pixels (sampled every 4th cell for video speed) */
   const fgLums = [];
-  for (let i = 0; i < n; i++) {
+  const step = isVideo ? 4 : 1;
+  for (let i = 0; i < n; i += step) {
     if (alpha[i] > 0.2) fgLums.push(rawLums[i]);
   }
   fgLums.sort((a, b) => a - b);
@@ -181,24 +164,7 @@ function build() {
     normLums[i] = Math.pow(clamp((rawLums[i] - lo) / span, 0, 1), 1.08);
   }
 
-  lumArr = new Float32Array(n);
-  colStr = new Array(n);
-  colColorStr = new Array(n);
-  alphaBase = new Float32Array(n);
-  phase = new Float32Array(n);
-  revealAt = new Float32Array(n);
-  shade = normals;
-  px = new Float32Array(n);
-  py = new Float32Array(n);
-  offX = new Float32Array(n);
-  offY = new Float32Array(n);
-
-  const startX = (W - gw * cellPx) * 0.5;
-  const startY = (H - gh * cellPx) * 0.5;
-
   for (let y = 0; y < gh; y++) {
-    const cy = startY + (y + 0.5) * cellPx;
-    const ny = y / Math.max(1, gh - 1);
     for (let x = 0; x < gw; x++) {
       const i = y * gw + x;
       const maskA = alpha[i];
@@ -207,8 +173,6 @@ function build() {
         continue;
       }
 
-      /* Sobel edge detection + local contrast using foreground neighbors only
-         (avoids creating a bright white halo at the silhouette boundary). */
       const lC = normLums[i];
       const idxL = y * gw + Math.max(0, x - 1);
       const idxR = y * gw + Math.min(gw - 1, x + 1);
@@ -228,9 +192,8 @@ function build() {
         continue;
       }
 
-      const nx = x / Math.max(1, gw - 1) - 0.5;
-      const sh = 0.88 + 0.18 * shade[i];
-      const v = clamp(210 + lum * 45 * shade[i], 200, 255) | 0;
+      const sh = 0.88 + 0.18 * normals[i];
+      const v = clamp(210 + lum * 45 * normals[i], 200, 255) | 0;
       const gain = (lum / Math.max(0.08, rawLums[i])) * sh;
       const cr = clamp(rgb[i * 3] * gain, 0, 255) | 0;
       const cg = clamp(rgb[i * 3 + 1] * gain, 0, 255) | 0;
@@ -240,14 +203,59 @@ function build() {
       colStr[i] = `rgb(${v},${v},${v})`;
       colColorStr[i] = `rgb(${cr},${cg},${cb})`;
       alphaBase[i] = clamp(0.18 + lum * 0.82, 0, 1) * maskA;
+    }
+  }
+}
+
+function build() {
+  const src = S.video || S.photo;
+  if (!src) {
+    clearStage();
+    return;
+  }
+  setSize();
+
+  const iw = S.video ? (S.video.videoWidth || 1) : (S.photo.naturalWidth || S.photo.width || 1);
+  const ih = S.video ? (S.video.videoHeight || 1) : (S.photo.naturalHeight || S.photo.height || 1);
+  const scale = Math.min(W / iw, H / ih) * 0.82;
+  fitW = iw * scale;
+  fitH = ih * scale;
+
+  gw = Math.max(60, S.cols);
+  gh = Math.max(60, Math.round(gw * (ih / iw)));
+  n = gw * gh;
+
+  cellPx = Math.min(fitW / gw, fitH / gh);
+
+  lumArr = new Float32Array(n);
+  colStr = new Array(n);
+  colColorStr = new Array(n);
+  alphaBase = new Float32Array(n);
+  phase = new Float32Array(n);
+  revealAt = new Float32Array(n);
+  px = new Float32Array(n);
+  py = new Float32Array(n);
+  offX = new Float32Array(n);
+  offY = new Float32Array(n);
+
+  const startX = (W - gw * cellPx) * 0.5;
+  const startY = (H - gh * cellPx) * 0.5;
+
+  for (let y = 0; y < gh; y++) {
+    const cy = startY + (y + 0.5) * cellPx;
+    const ny = y / Math.max(1, gh - 1);
+    for (let x = 0; x < gw; x++) {
+      const i = y * gw + x;
+      const nx = x / Math.max(1, gw - 1) - 0.5;
       phase[i] = ((x * 12.9898 + y * 78.233) % 6.28318);
-      /* Top-down contour-first tracing reveal (~3s) across the full photo */
       const jitter = Math.abs(Math.sin(x * 19.3 + y * 43.7)) * 0.28;
-      revealAt[i] = ny * 2.0 + (1 - edge) * 0.45 + Math.abs(nx) * 0.20 + jitter;
+      revealAt[i] = ny * 2.0 + Math.abs(nx) * 0.20 + jitter;
       px[i] = startX + (x + 0.5) * cellPx;
       py[i] = cy;
     }
   }
+
+  updateFrameData(src, !!S.video);
 
   S.built = true;
   document.body.classList.add('has-photo');
@@ -269,6 +277,10 @@ function luminance(rgb) {
 function render(now) {
   requestAnimationFrame(render);
   if (!S.built) return;
+
+  if (S.video && S.video.readyState >= 2 && !S.video.paused) {
+    updateFrameData(S.video, true);
+  }
 
   const t = (now - startTime) * 0.001;
 
@@ -642,6 +654,49 @@ function fileToImage(file) {
   });
 }
 
+function fileToVideo(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const vid = document.createElement('video');
+    vid.muted = true;
+    vid.loop = true;
+    vid.playsInline = true;
+    vid.preload = 'auto';
+    vid.onloadeddata = () => resolve({ vid, url });
+    vid.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Failed to load video')); };
+    vid.src = url;
+  });
+}
+
+function stopVideo() {
+  if (S.video) {
+    S.video.pause();
+    S.video.removeAttribute('src');
+    S.video.load();
+    S.video = null;
+  }
+  if (S.videoUrl) {
+    URL.revokeObjectURL(S.videoUrl);
+    S.videoUrl = null;
+  }
+}
+
+async function applyVideo(file) {
+  stopVideo();
+  S.rawPhoto = null;
+  S.photo = null;
+  setStatus('loading video...');
+  document.body.classList.add('has-photo');
+
+  const { vid, url } = await fileToVideo(file);
+  S.video = vid;
+  S.videoUrl = url;
+  await vid.play().catch(() => {});
+  setStatus('playing video');
+  el('panel').classList.add('is-collapsed');
+  el('collapse').textContent = '+';
+  build();
+}
 function setStatus(msg) {
   const s = el('status');
   if (!msg) {
@@ -866,6 +921,7 @@ async function detectFacePadded(model, raw) {
 }
 
 async function applyPhoto(raw) {
+  stopVideo();
   S.rawPhoto = raw;
   if (!S.faceOnly) {
     setStatus('');
@@ -946,10 +1002,14 @@ el('photoInput').addEventListener('change', async (e) => {
   e.target.value = '';
   if (!f) return;
   try {
-    const img = await fileToImage(f);
-    await applyPhoto(img);
+    if (f.type.startsWith('video/')) {
+      await applyVideo(f);
+    } else {
+      const img = await fileToImage(f);
+      await applyPhoto(img);
+    }
   } catch (err) {
-    console.error('Failed to load photo:', err);
+    console.error('Failed to load media:', err);
   }
 });
 
@@ -960,10 +1020,12 @@ el('reset').addEventListener('click', () => {
   el('autoZoom').checked = true;
   el('color').checked = false;
   syncLabels();
-  if (S.rawPhoto) applyPhoto(S.rawPhoto);
+  if (S.video) build();
+  else if (S.rawPhoto) applyPhoto(S.rawPhoto);
 });
 
 el('clear').addEventListener('click', () => {
+  stopVideo();
   S.rawPhoto = null;
   S.photo = null;
   S.built = false;
@@ -1092,13 +1154,17 @@ addEventListener('drop', async (e) => {
   e.preventDefault();
   dragDepth = 0;
   document.body.classList.remove('is-dragover');
-  const f = [...(e.dataTransfer.files || [])].find((x) => x.type.startsWith('image/'));
+  const f = [...(e.dataTransfer.files || [])].find((x) => x.type.startsWith('image/') || x.type.startsWith('video/'));
   if (f) {
     try {
-      const img = await fileToImage(f);
-      await applyPhoto(img);
+      if (f.type.startsWith('video/')) {
+        await applyVideo(f);
+      } else {
+        const img = await fileToImage(f);
+        await applyPhoto(img);
+      }
     } catch (err) {
-      console.error('Failed to load dropped image:', err);
+      console.error('Failed to load dropped media:', err);
     }
     return;
   }
