@@ -49,3 +49,7 @@ Open the folder in VS Code and click **Go Live** (or open `index.html` with Live
   - `auto-zoom` — Smooth intro zoom-in and gentle breathing animation (on by default)
 - **Actions:** `save` exports the current frame as a PNG (with scanlines and vignette baked in), `reset` restores default settings, and `clear` returns to the upload screen.
 - **Canvas interaction:** Move your cursor over the portrait to repel pixels, or click anywhere on the field for a radial scatter impulse.
+
+## Name
+
+**Gamineey** (*French origin — Gamine*): From the French feminine of *gamin*, describing a woman or girl with a playful, charming, elfin, or youthful look and spirit (famously associated with Audrey Hepburn's style).
