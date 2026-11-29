@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Living Portrait — 2D pixel field</title>
+<link rel="stylesheet" href="styles.css?v=28">
+</head>
+<body>
+
+<canvas id="stage"></canvas>
+
+<div id="empty" class="empty">
+  <div class="empty__card">
+    <label class="empty__box" for="photoInput">
+      <span class="empty__title">upload a photo</span>
+      <span class="empty__sub">click to browse or drag &amp; drop anywhere</span>
+    </label>
+    <button id="sample" class="btn btn--ghost empty__sample" type="button">or try sample portrait</button>
+  </div>
+</div>
+
+<!-- zero-cost CRT dressing: pure CSS, no per-frame work -->
+<div class="fx scanlines" aria-hidden="true"></div>
+<div class="fx vignette" aria-hidden="true"></div>
+
+<aside id="panel" class="panel">
+  <header class="panel__head">
+    <span class="panel__title">living&nbsp;portrait</span>
+    <button id="collapse" class="iconbtn" title="Collapse panel" aria-label="Collapse panel">–</button>
+  </header>
+
+  <div class="panel__body">
+    <div class="row">
+      <label class="filebtn">
+        <input type="file" id="photoInput" accept="image/*" hidden>
+        load photo
+      </label>
+    </div>
+
+    <div class="ctl">
+      <label for="cols">columns</label>
+      <output id="colsOut">140</output>
+      <input type="range" id="cols" min="60" max="240" step="2" value="140">
+    </div>
+
+    <div class="ctl">
+      <label for="smooth">smooth</label>
+      <output id="smoothOut">2</output>
+      <input type="range" id="smooth" min="0" max="4" step="1" value="2">
+    </div>
+
+    <div class="ctl">
+      <label for="zoom">size</label>
+      <output id="zoomOut">1.00×</output>
+      <input type="range" id="zoom" min="0.30" max="2.00" step="0.05" value="1.00">
+    </div>
+
+    <div class="seg" role="group" aria-label="Pixel style">
+      <button class="seg__btn is-active" data-mode="box" type="button">box</button>
+      <button class="seg__btn" data-mode="ascii" type="button">ascii</button>
+      <button class="seg__btn" data-mode="dot" type="button">dot</button>
+    </div>
+
+    <div class="row row--toggles">
+      <label class="toggle">
+        <input type="checkbox" id="faceOnly" checked>
+        <span>face only</span>
+      </label>
+      <label class="toggle">
+        <input type="checkbox" id="autoZoom" checked>
+        <span>auto-zoom</span>
+      </label>
+    </div>
+
+    <p id="status" class="status" hidden></p>
+
+    <div class="row">
+      <button id="save" class="btn" type="button" disabled>save</button>
+      <button id="reset" class="btn btn--ghost" type="button">reset</button>
+      <button id="clear" class="btn btn--ghost" type="button" disabled>clear</button>
+    </div>
+
+    <p class="hint">drag a photo anywhere · click the field</p>
+  </div>
+</aside>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/blazeface@0.1.0/dist/blazeface.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation@0.1/selfie_segmentation.js" crossorigin="anonymous"></script>
+<script src="app.js?v=28"></script>
+</body>
+</html>
