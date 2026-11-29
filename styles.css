@@ -359,5 +359,5 @@ body.has-photo .empty {
 }
 
 @media (max-width: 560px) {
-  .panel { top: auto; bottom: 12px; left: 12px; right: 12px; width: auto; }
+  .panel { top: 12px; bottom: auto; left: 12px; right: 12px; width: auto; }
 }
