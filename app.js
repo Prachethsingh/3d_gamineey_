@@ -9,6 +9,21 @@ const SS = 4;                   // supersample factor when sampling the image
 const RAMP = " .'`^\",:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$";
 const FONT = '"SF Mono", "Cascadia Mono", "JetBrains Mono", Consolas, monospace';
 
+/* Precomputed B&W CSS color strings (zero per-frame string allocation) */
+const BW_COLORS = Array.from({ length: 256 }, (_, i) => `rgb(${i},${i},${i})`);
+
+/* Pre-rendered crisp white circle sprite for GPU-accelerated dot mode */
+const dotSprite = document.createElement('canvas');
+dotSprite.width = 32;
+dotSprite.height = 32;
+{
+  const dc = dotSprite.getContext('2d');
+  dc.fillStyle = '#ffffff';
+  dc.beginPath();
+  dc.arc(16, 16, 14.5, 0, Math.PI * 2);
+  dc.fill();
+}
+
 const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /* ------------------------------------------------------------------ state */
@@ -32,8 +47,10 @@ let gw = 0, gh = 0;             // grid dimensions
 let n = 0;
 
 /* Per-cell material & 2D coordinates. Built once per rebuild, read every frame. */
-let lumArr, colStr, colColorStr, alphaBase, phase, revealAt, shade;
+let lumArr, colStr, colColorStr, alphaBase, phase, revealAt;
 let px, py;
+/* Reusable scratch buffers for zero-allocation frame updates. */
+let normLumsBuf, rgbBuf, alphaBuf, rawLumsBuf;
 /* Per-cell spring offsets for the mouse. */
 let offX, offY;
 
@@ -41,7 +58,7 @@ let cellPx = 12;                // CSS px per square pixel cell
 let fitW = 0, fitH = 0;         // fitted photo dimensions in CSS px
 
 const canvas = document.getElementById('stage');
-const ctx = canvas.getContext('2d', { alpha: false });
+const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
 const buf = document.createElement('canvas');
 const bctx = buf.getContext('2d', { willReadFrequently: true });
 
@@ -49,6 +66,7 @@ const bctx = buf.getContext('2d', { willReadFrequently: true });
 let mousePx = -1e5, mousePy = -1e5;
 let userZoom = 1, targetUserZoom = 1;
 let startTime = performance.now();
+let lastVideoFrame = 0;
 
 /* ------------------------------------------------------------------ utils */
 
@@ -72,43 +90,51 @@ function setSize() {
  * Averages an SS×SS block per cell instead of point-sampling, which keeps
  * bright single pixels from turning into ghost characters.
  */
-function sampleRGB(src) {
-  buf.width = gw * SS;
-  buf.height = gh * SS;
-  bctx.clearRect(0, 0, buf.width, buf.height);
-  bctx.drawImage(src, 0, 0, buf.width, buf.height);
-  const d = bctx.getImageData(0, 0, buf.width, buf.height).data;
-  const bw = buf.width;
+function sampleRGB(src, ss) {
+  const bw = gw * ss;
+  const bh = gh * ss;
+  if (buf.width !== bw || buf.height !== bh) {
+    buf.width = bw;
+    buf.height = bh;
+  }
+  bctx.clearRect(0, 0, bw, bh);
+  bctx.drawImage(src, 0, 0, bw, bh);
+  const d = bctx.getImageData(0, 0, bw, bh).data;
 
-  const rgb = new Float32Array(n * 3);
-  const alpha = new Float32Array(n);
-  const inv = 1 / (SS * SS);
+  const rgb = rgbBuf;
+  const alpha = alphaBuf;
+  if (ss === 1) {
+    for (let i = 0; i < n; i++) {
+      const o = i * 4, k = i * 3;
+      rgb[k] = d[o]; rgb[k + 1] = d[o + 1]; rgb[k + 2] = d[o + 2];
+      alpha[i] = d[o + 3] * (1 / 255);
+    }
+    return;
+  }
+
+  const inv = 1 / (ss * ss);
   for (let gy = 0; gy < gh; gy++) {
     for (let gx = 0; gx < gw; gx++) {
       let r = 0, g = 0, b = 0, a = 0;
-      for (let sy = 0; sy < SS; sy++) {
-        let o = ((gy * SS + sy) * bw + gx * SS) * 4;
-        for (let sx = 0; sx < SS; sx++, o += 4) {
+      for (let sy = 0; sy < ss; sy++) {
+        let o = ((gy * ss + sy) * bw + gx * ss) * 4;
+        for (let sx = 0; sx < ss; sx++, o += 4) {
           r += d[o]; g += d[o + 1]; b += d[o + 2]; a += d[o + 3];
         }
       }
       const idx = gy * gw + gx;
       const k = idx * 3;
       rgb[k] = r * inv; rgb[k + 1] = g * inv; rgb[k + 2] = b * inv;
-      alpha[idx] = (a * inv) / 255;
+      alpha[idx] = (a * inv) * (1 / 255);
     }
   }
-  return { rgb, alpha };
 }
 
-/** Sample an image into a `gw × gh` luminance grid in 0..1. */
-function sampleDepth(src) {
-  const rgb = sampleRGB(src);
-  const out = new Float32Array(n);
+function luminanceInto(rgb, out) {
   for (let i = 0; i < n; i++) {
-    out[i] = (0.2126 * rgb[i * 3] + 0.7152 * rgb[i * 3 + 1] + 0.0722 * rgb[i * 3 + 2]) / 255;
+    const k = i * 3;
+    out[i] = (0.2126 * rgb[k] + 0.7152 * rgb[k + 1] + 0.0722 * rgb[k + 2]) * (1 / 255);
   }
-  return out;
 }
 
 /**
@@ -144,13 +170,17 @@ function shadeFromDepth(depth) {
 /* --------------------------------------------------------------- building */
 
 function updateFrameData(src, isVideo) {
-  const { rgb, alpha } = sampleRGB(src);
-  const rawLums = luminance(rgb);
-  const normals = shadeFromDepth(rawLums);
+  /* Use GPU-accelerated 1x sampling for video frames (16x faster than SS=4) */
+  sampleRGB(src, isVideo ? 1 : SS);
+  const rgb = rgbBuf;
+  const alpha = alphaBuf;
+  const rawLums = rawLumsBuf;
+  luminanceInto(rgb, rawLums);
+  const normals = isVideo ? null : shadeFromDepth(rawLums);
 
-  /* Auto-exposure over foreground pixels (sampled every 4th cell for video speed) */
+  /* Auto-exposure over foreground pixels (sampled every 6th cell for video speed) */
   const fgLums = [];
-  const step = isVideo ? 4 : 1;
+  const step = isVideo ? 6 : 1;
   for (let i = 0; i < n; i += step) {
     if (alpha[i] > 0.2) fgLums.push(rawLums[i]);
   }
@@ -158,15 +188,19 @@ function updateFrameData(src, isVideo) {
   const lo = fgLums.length ? fgLums[Math.floor(fgLums.length * 0.04)] : 0;
   const hi = fgLums.length ? fgLums[Math.min(fgLums.length - 1, Math.floor(fgLums.length * 0.98))] : 1;
   const span = Math.max(1e-4, hi - lo);
+  const invSpan = 1 / span;
 
-  const normLums = new Float32Array(n);
+  const normLums = normLumsBuf;
   for (let i = 0; i < n; i++) {
-    normLums[i] = Math.pow(clamp((rawLums[i] - lo) / span, 0, 1), 1.08);
+    normLums[i] = Math.pow(clamp((rawLums[i] - lo) * invSpan, 0, 1), 1.08);
   }
 
   for (let y = 0; y < gh; y++) {
+    const yU = Math.max(0, y - 1) * gw;
+    const yD = Math.min(gh - 1, y + 1) * gw;
+    const yRow = y * gw;
     for (let x = 0; x < gw; x++) {
-      const i = y * gw + x;
+      const i = yRow + x;
       const maskA = alpha[i];
       if (maskA < 0.03) {
         alphaBase[i] = 0;
@@ -174,10 +208,10 @@ function updateFrameData(src, isVideo) {
       }
 
       const lC = normLums[i];
-      const idxL = y * gw + Math.max(0, x - 1);
-      const idxR = y * gw + Math.min(gw - 1, x + 1);
-      const idxU = Math.max(0, y - 1) * gw + x;
-      const idxD = Math.min(gh - 1, y + 1) * gw + x;
+      const idxL = yRow + Math.max(0, x - 1);
+      const idxR = yRow + Math.min(gw - 1, x + 1);
+      const idxU = yU + x;
+      const idxD = yD + x;
       const lL = alpha[idxL] > 0.2 ? normLums[idxL] : lC;
       const lR = alpha[idxR] > 0.2 ? normLums[idxR] : lC;
       const lU = alpha[idxU] > 0.2 ? normLums[idxU] : lC;
@@ -192,16 +226,20 @@ function updateFrameData(src, isVideo) {
         continue;
       }
 
-      const sh = 0.88 + 0.18 * normals[i];
-      const v = clamp(210 + lum * 45 * normals[i], 200, 255) | 0;
-      const gain = (lum / Math.max(0.08, rawLums[i])) * sh;
-      const cr = clamp(rgb[i * 3] * gain, 0, 255) | 0;
-      const cg = clamp(rgb[i * 3 + 1] * gain, 0, 255) | 0;
-      const cb = clamp(rgb[i * 3 + 2] * gain, 0, 255) | 0;
+      const nm = normals ? normals[i] : 1;
+      const sh = 0.88 + 0.18 * nm;
+      const v = clamp(210 + lum * 45 * nm, 200, 255) & ~3;
+      colStr[i] = BW_COLORS[v];
+
+      if (S.color || !isVideo) {
+        const gain = (lum / Math.max(0.08, rawLums[i])) * sh;
+        const cr = clamp(rgb[i * 3] * gain, 0, 255) | 0;
+        const cg = clamp(rgb[i * 3 + 1] * gain, 0, 255) | 0;
+        const cb = clamp(rgb[i * 3 + 2] * gain, 0, 255) | 0;
+        colColorStr[i] = `rgb(${cr},${cg},${cb})`;
+      }
 
       lumArr[i] = lum;
-      colStr[i] = `rgb(${v},${v},${v})`;
-      colColorStr[i] = `rgb(${cr},${cg},${cb})`;
       alphaBase[i] = clamp(0.18 + lum * 0.82, 0, 1) * maskA;
     }
   }
@@ -237,6 +275,10 @@ function build() {
   py = new Float32Array(n);
   offX = new Float32Array(n);
   offY = new Float32Array(n);
+  normLumsBuf = new Float32Array(n);
+  rgbBuf = new Float32Array(n * 3);
+  alphaBuf = new Float32Array(n);
+  rawLumsBuf = new Float32Array(n);
 
   const startX = (W - gw * cellPx) * 0.5;
   const startY = (H - gh * cellPx) * 0.5;
@@ -279,7 +321,10 @@ function render(now) {
   if (!S.built) return;
 
   if (S.video && S.video.readyState >= 2 && !S.video.paused) {
-    updateFrameData(S.video, true);
+    if (now - lastVideoFrame >= 33) {
+      lastVideoFrame = now;
+      updateFrameData(S.video, true);
+    }
   }
 
   const t = (now - startTime) * 0.001;
@@ -314,9 +359,13 @@ function render(now) {
     ctx.font = `${Math.max(4, cellPx * 1.15 * zoom).toFixed(1)}px ${FONT}`;
   }
 
+  let lastFill = '';
+  let lastAlpha = -1;
+
   /* ---- draw 2D pixels ------------------------------------------------ */
   for (let i = 0; i < n; i++) {
-    if (alphaBase[i] <= 0.02) continue;
+    const ab = alphaBase[i];
+    if (ab <= 0.02) continue;
 
     /* Progressive reveal from top-center */
     const rev = REDUCED ? 1 : clamp((t - revealAt[i]) / 0.55, 0, 1);
@@ -350,25 +399,39 @@ function render(now) {
     ax += offX[i];
     ay += offY[i];
 
-    /* slow luminance breathing — per-cell phase keeps it from pulsing
-       as one block; snap coordinates to integer pixels for razor-sharp edges */
+    /* slow luminance breathing — batch alpha & fillStyle changes to cut state overhead */
     const pulse = pulseAmp * Math.sin(t * 1.8 + phase[i]);
-    const a = alphaBase[i] * rev * (1 - pulse * 0.35);
+    const a = ((ab * rev * (1 - pulse * 0.35) * 20) | 0) * 0.05;
+    if (a <= 0) continue;
+    if (a !== lastAlpha) {
+      ctx.globalAlpha = a;
+      lastAlpha = a;
+    }
 
-    ctx.globalAlpha = a;
-    ctx.fillStyle = S.color ? colColorStr[i] : colStr[i];
-    if (isAscii) {
-      const ci = clamp(Math.floor(lumArr[i] * RAMP.length), 1, RAMP.length - 1);
-      ctx.fillText(RAMP[ci], ax, ay);
-    } else if (isDot) {
-      const r = Math.max(0.6, boxMax * 0.52 * (0.12 + 0.88 * lumArr[i]) * (0.4 + 0.6 * rev));
-      ctx.beginPath();
-      ctx.arc(ax, ay, r, 0, Math.PI * 2);
-      ctx.fill();
+    if (isDot && !S.color) {
+      /* GPU-accelerated dot sprite: ~8x faster than beginPath + arc + fill */
+      const d = Math.max(1.2, boxMax * (0.12 + 0.88 * lumArr[i]) * (0.4 + 0.6 * rev));
+      const r = d * 0.5;
+      ctx.drawImage(dotSprite, ax - r, ay - r, d, d);
     } else {
-      const size = Math.max(1, Math.round(boxMax * (0.12 + 0.88 * lumArr[i]) * (0.4 + 0.6 * rev)));
-      const half = size * 0.5;
-      ctx.fillRect(Math.round(ax - half), Math.round(ay - half), size, size);
+      const fill = S.color ? colColorStr[i] : colStr[i];
+      if (fill !== lastFill) {
+        ctx.fillStyle = fill;
+        lastFill = fill;
+      }
+      if (isAscii) {
+        const ci = clamp(Math.floor(lumArr[i] * RAMP.length), 1, RAMP.length - 1);
+        ctx.fillText(RAMP[ci], ax, ay);
+      } else if (isDot) {
+        const r = Math.max(0.6, boxMax * 0.52 * (0.12 + 0.88 * lumArr[i]) * (0.4 + 0.6 * rev));
+        ctx.beginPath();
+        ctx.arc(ax, ay, r, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        const size = Math.max(1, Math.round(boxMax * (0.12 + 0.88 * lumArr[i]) * (0.4 + 0.6 * rev)));
+        const half = size * 0.5;
+        ctx.fillRect(Math.round(ax - half), Math.round(ay - half), size, size);
+      }
     }
   }
   ctx.globalAlpha = 1;
